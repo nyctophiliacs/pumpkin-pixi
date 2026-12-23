@@ -17,6 +17,23 @@ jobs:
           repository: Pumpkin-MC/Pumpkin
           ref: 6f6321a824462476d958f854b29c11bf005e6993
 
+      - name: Corrigir Bedrock em kernel antigo (desliga o mDNS)
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          def troca(arquivo, antes, depois):
+              texto = open(arquivo).read()
+              assert texto.count(antes) == 1, f"trecho nao encontrado em {arquivo}"
+              open(arquivo, "w").write(texto.replace(antes, depois))
+
+          troca("crates/pumpkin-core/Cargo.toml",
+                "webrtc.workspace = true\n",
+                'webrtc.workspace = true\nrtc = { version = "=0.21.3", default-features = false }\n')
+          troca("crates/pumpkin-core/src/net/bedrock/nethernet/peer.rs",
+                "SettingEngineBuilder::default();",
+                "SettingEngineBuilder::default()\n        .with_multicast_dns_mode(rtc::ice::mdns::MulticastDnsMode::Disabled);")
+          PY
+
       - name: Preparar compilador cruzado
         run: |
           rustup update stable --no-self-update
