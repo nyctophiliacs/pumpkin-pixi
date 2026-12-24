@@ -1,4 +1,4 @@
-name: Pumpkin para Pixi (ARM 32 bits)
+name: Pumpkin para Pixi (otimizado Cortex-A7)
 
 on:
   workflow_dispatch:
@@ -9,7 +9,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 350
     steps:
       - name: Baixar o Pumpkin 0.3.0 (Minecraft 26.4)
         uses: actions/checkout@v4
@@ -32,7 +32,33 @@ jobs:
           troca("crates/pumpkin-core/src/net/bedrock/nethernet/peer.rs",
                 "SettingEngineBuilder::default();",
                 "SettingEngineBuilder::default()\n        .with_multicast_dns_mode(rtc::ice::mdns::MulticastDnsMode::Disabled);")
+
+          # Alocador mais rapido que o do musl (alivia a CPU com varias threads)
+          troca("crates/pumpkin/Cargo.toml",
+                "rayon.workspace = true\n",
+                'rayon.workspace = true\nmimalloc = { version = "=0.1.52", default-features = false, features = ["v2"] }\n')
+          troca("crates/pumpkin/src/main.rs",
+                '#[cfg(target_os = "wasi")]\n',
+                '#[global_allocator]\nstatic ALOCADOR: mimalloc::MiMalloc = mimalloc::MiMalloc;\n\n#[cfg(target_os = "wasi")]\n')
+
+          # Aparelho fraco: so 1 thread gerando terreno, para o outro nucleo cuidar do jogo
+          troca("crates/pumpkin-world/src/chunk_system/schedule.rs",
+                "(cpus / 2).clamp(2, 16)",
+                "(cpus / 2).clamp(1, 16)")
+
+          import re
+          texto = open("Cargo.toml").read()
+          texto, n = re.subn(r"(\[profile\.release\.package\.[a-z-]+\]\ncodegen-units = )16", r"\g<1>1", texto)
+          assert n > 0, "perfis por pacote nao encontrados"
+          open("Cargo.toml", "w").write(texto)
           PY
+
+      - name: Memoria extra para o LTO completo
+        run: |
+          sudo fallocate -l 16G /mnt/swap-extra
+          sudo chmod 600 /mnt/swap-extra
+          sudo mkswap /mnt/swap-extra
+          sudo swapon /mnt/swap-extra
 
       - name: Preparar compilador cruzado
         run: |
@@ -41,13 +67,26 @@ jobs:
 
       - name: Compilar (estatico, sem depender da versao do Android)
         env:
-          CARGO_PROFILE_RELEASE_LTO: thin
+          CARGO_PROFILE_RELEASE_LTO: fat
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
+          RUSTFLAGS: "-C target-cpu=cortex-a7 -C target-feature=+neon"
           CARGO_PROFILE_RELEASE_STRIP: symbols
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: "3"
           CARGO_BUILD_JOBS: "2"
         run: cross build --release --target armv7-unknown-linux-musleabihf -p pumpkin --bin pumpkin
+
+      - name: Comprimir
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y upx-ucl
+          mkdir saida
+          cp target/armv7-unknown-linux-musleabihf/release/pumpkin saida/pumpkin
+          upx --best --lzma -o saida/pumpkin-upx saida/pumpkin
+          ls -l saida
 
       - uses: actions/upload-artifact@v4
         with:
           name: pumpkin-pixi
-          path: target/armv7-unknown-linux-musleabihf/release/pumpkin
+          path: saida/
+          compression-level: 9
           if-no-files-found: error
